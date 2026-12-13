@@ -274,6 +274,10 @@ def test_rolling_30_day_rating_baseline_and_alerted_at(tmp_path: Path) -> None:
     assert changes[0].old_value == "4.50"
     assert changes[0].new_value == "4.20"
 
+    # Saving that rating_shift enforces 7-day cooldown (no daily repeat alerts)
+    storage.save_change(changes[0])
+    assert detect_changes([today_rec], [], storage) == []
+
     # Verify alerted_at + simulated filtering
     real_high = DetectedChange("Spotify", "pricing", "Premium Standard", "price_change", "119", "139", "INR", "https://s.com", "High")
     sim_high = DetectedChange("Spotify", "pricing", "Premium Standard", "price_change", "119", "139", "INR", "https://s.com", "High", is_simulated=True)
@@ -284,6 +288,75 @@ def test_rolling_30_day_rating_baseline_and_alerted_at(tmp_path: Path) -> None:
     assert [c.db_id for c in pending] == [real_id]
     storage.mark_changes_alerted([real_id])
     assert storage.get_unalerted_changes(("High", "Alert")) == []
+
+
+def test_consecutive_failures_chunking_and_demo_promo_preservation(tmp_path: Path) -> None:
+    from main import seed_demo_snapshot
+    from outputs.alerts import chunk_telegram_messages
+
+    storage = Storage(str(tmp_path / "fail.db"))
+    fail_log = ScrapeLogEntry("Netflix", "news", "https://about.netflix.com/en/feed.xml", "failure", 0, "Empty feed")
+
+    # 1st transient failure does NOT emit Alert
+    assert detect_changes([], [fail_log], storage) == []
+    storage.log_scrape(fail_log)
+
+    # 2nd consecutive failure emits Alert
+    second_changes = detect_changes([], [fail_log], storage)
+    assert len(second_changes) == 1
+    assert second_changes[0].change_type == "scrape_failure"
+    assert second_changes[0].severity == "Alert"
+
+    # Demo snapshot preserves live promo_offer so no fake promo_change occurs
+    storage.upsert_snapshot(
+        CompetitorRecord(
+            "Spotify",
+            "pricing",
+            "Premium Standard",
+            "139",
+            "INR",
+            "https://www.spotify.com/in-en/premium/",
+            metadata={"promo_offer": "₹99 for 3 months"},
+        )
+    )
+    seed_demo_snapshot(storage)
+    demo_changes = detect_changes(
+        [
+            CompetitorRecord(
+                "Spotify",
+                "pricing",
+                "Premium Standard",
+                "139",
+                "INR",
+                "https://www.spotify.com/in-en/premium/",
+                metadata={"promo_offer": "₹99 for 3 months"},
+            )
+        ],
+        [],
+        storage,
+    )
+    assert [c.change_type for c in demo_changes] == ["price_change"]
+
+    # Telegram chunking keeps every chunk <= 3500 chars
+    many_changes = [
+        DetectedChange(
+            "Spotify",
+            "pricing",
+            f"Plan {i}",
+            "price_change",
+            "100",
+            "120",
+            "INR",
+            "https://example.com/very-long-url-for-testing-chunk-boundaries",
+            "High",
+            summary="A" * 180,
+            why_it_matters="B" * 180,
+        )
+        for i in range(15)
+    ]
+    chunks = chunk_telegram_messages(many_changes)
+    assert len(chunks) > 1
+    assert all(len(ch) <= 3500 for ch in chunks)
 
 
 def test_llm_number_grounding_and_helpers() -> None:

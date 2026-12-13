@@ -41,6 +41,8 @@ def load_config(
 
 def seed_demo_snapshot(storage: Storage) -> None:
     """Seed a simulated older Spotify price into the temporary demo DB."""
+    existing = storage.get_snapshot("Spotify", "pricing", "Premium Standard")
+    existing_promo = existing.metadata.get("promo_offer", "") if existing else ""
     demo_record = CompetitorRecord(
         company="Spotify",
         signal_type="pricing",
@@ -49,7 +51,11 @@ def seed_demo_snapshot(storage: Storage) -> None:
         currency="INR",
         url="https://www.spotify.com/in-en/premium/",
         captured_at="2026-12-01T00:00:00+00:00",
-        metadata={"billing_period": "month", "simulated_demo": True},
+        metadata={
+            "billing_period": "month",
+            "promo_offer": existing_promo,
+            "simulated_demo": True,
+        },
     )
     storage.upsert_snapshot(demo_record)
     print(
@@ -76,10 +82,10 @@ def _run_pipeline(
             all_records.extend(res.records)
             all_logs.extend(res.logs)
 
+    changes = detect_changes(all_records, all_logs, storage)
     for entry in all_logs:
         storage.log_scrape(entry)
 
-    changes = detect_changes(all_records, all_logs, storage)
     if changes:
         changes = enrich_changes_with_insights(changes)
         for change in changes:
@@ -124,8 +130,10 @@ def _run_pipeline(
     else:
         print("No changes detected.")
 
-    if alert_message:
+    if delivered and alert_message:
         print("\n--- Dispatched Alert Payload ---\n" + alert_message)
+    elif alert_message and not delivered:
+        print("\nAlert delivery skipped or failed (no channel configured or send errored).")
 
 
 def run(

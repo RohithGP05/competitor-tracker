@@ -66,25 +66,33 @@ def detect_changes(
     """Compare incoming collector records and scrape logs against SQLite state."""
     changes: List[DetectedChange] = []
 
-    # 1. Surface any collector scrape failures as Alert-severity system health items.
+    # 1. Surface scrape failures only after 2 consecutive failures for the same collector target.
     failed_company_signals: Set[tuple] = set()
     for entry in logs:
         if entry.status == "failure":
             failed_company_signals.add((entry.company, entry.signal_type))
-            changes.append(
-                DetectedChange(
-                    company=entry.company,
-                    signal_type=entry.signal_type,
-                    item_name=f"{entry.signal_type} collector",
-                    change_type="scrape_failure",
-                    old_value=None,
-                    new_value=entry.error_message or "Empty or failed scrape",
-                    currency=None,
-                    url=entry.url,
-                    severity="Alert",
-                    context={"error": entry.error_message, "items_count": entry.items_count},
-                )
+            prev_status = storage.get_last_scrape_status(
+                entry.company, entry.signal_type, entry.url
             )
+            if prev_status == "failure":
+                changes.append(
+                    DetectedChange(
+                        company=entry.company,
+                        signal_type=entry.signal_type,
+                        item_name=f"{entry.signal_type} collector",
+                        change_type="scrape_failure",
+                        old_value=None,
+                        new_value=entry.error_message or "Empty or failed scrape",
+                        currency=None,
+                        url=entry.url,
+                        severity="Alert",
+                        context={
+                            "error": entry.error_message,
+                            "items_count": entry.items_count,
+                            "consecutive_failures": 2,
+                        },
+                    )
+                )
 
     grouped: Dict[tuple, List[CompetitorRecord]] = {}
     for rec in records:
@@ -260,15 +268,19 @@ def detect_changes(
                     if rolling and isinstance(rolling.get("metadata"), dict)
                     else (prev.metadata.get("rating") if prev else None)
                 )
+                rating_item_name = f"{rec.item_name} Rating"
                 if (
                     isinstance(baseline_rating, (int, float))
                     and abs(new_rating - baseline_rating) >= 0.2
+                    and not storage.has_recent_change(
+                        company, "app_release", rating_item_name, "rating_shift", days=7
+                    )
                 ):
                     changes.append(
                         DetectedChange(
                             company=company,
                             signal_type="app_release",
-                            item_name=f"{rec.item_name} Rating",
+                            item_name=rating_item_name,
                             change_type="rating_shift",
                             old_value=f"{baseline_rating:.2f}",
                             new_value=f"{new_rating:.2f}",

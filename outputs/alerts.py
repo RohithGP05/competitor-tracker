@@ -1,4 +1,4 @@
-"""Resilient Telegram (HTML) and Slack alerting for High-severity and Alert items."""
+"""Resilient Telegram (chunked HTML) and Slack alerting for High-severity and Alert items."""
 
 import html
 import logging
@@ -12,6 +12,7 @@ from core.schema import DetectedChange
 logger = logging.getLogger(__name__)
 
 ALERT_SEVERITIES = {"High", "Alert"}
+TELEGRAM_CHUNK_LIMIT = 3500
 
 SEVERITY_BADGE = {
     "High": "🔴 HIGH",
@@ -49,54 +50,106 @@ def format_alert_message(changes: List[DetectedChange]) -> str:
     return "\n".join(lines)
 
 
-def format_telegram_html(changes: List[DetectedChange]) -> str:
-    """Format High/Alert changes as rich Telegram HTML."""
-    lines = ["<b>📊 Competitor Tracker Alert</b>"]
-    for c in changes:
-        badge = html.escape(SEVERITY_BADGE.get(c.severity, c.severity))
-        company = html.escape(c.company)
-        item_name = html.escape(c.item_name)
-        change_type = html.escape(c.change_type)
-        transition = html.escape(_change_transition(c))
-        insight = html.escape(
-            " ".join(part for part in [c.summary, c.why_it_matters] if part).strip()
-        )
+def _format_single_telegram_block(c: DetectedChange) -> str:
+    badge = html.escape(SEVERITY_BADGE.get(c.severity, c.severity))
+    company = html.escape(c.company)
+    item_name = html.escape(c.item_name)
+    change_type = html.escape(c.change_type)
+    transition = html.escape(_change_transition(c))
+    insight = html.escape(
+        " ".join(part for part in [c.summary, c.why_it_matters] if part).strip()
+    )
 
-        lines.append("")
-        lines.append(
-            f"<b>[{badge}] {company} — {item_name}</b> (<code>{change_type}</code>)"
-        )
-        lines.append(f"<b>Change:</b> {transition}")
-        if insight:
-            lines.append(f"<b>Insight:</b> {insight}")
-        if c.url:
-            safe_url = html.escape(c.url, quote=True)
-            lines.append(f'<a href="{safe_url}">View Source</a>')
+    lines = [
+        f"<b>[{badge}] {company} — {item_name}</b> (<code>{change_type}</code>)",
+        f"<b>Change:</b> {transition}",
+    ]
+    if insight:
+        lines.append(f"<b>Insight:</b> {insight}")
+    if c.url:
+        safe_url = html.escape(c.url, quote=True)
+        lines.append(f'<a href="{safe_url}">View Source</a>')
     return "\n".join(lines)
 
 
-def send_telegram_alert(message: str, parse_mode: Optional[str] = None) -> bool:
-    """Send a message via Telegram Bot API with try/except safety."""
+def chunk_telegram_messages(
+    changes: List[DetectedChange], max_len: int = TELEGRAM_CHUNK_LIMIT
+) -> List[str]:
+    """Build Telegram HTML messages chunked safely under Telegram's 4096-char limit."""
+    if not changes:
+        return []
+
+    header = "<b>📊 Competitor Tracker Alert</b>"
+    blocks = [_format_single_telegram_block(c) for c in changes]
+    chunks: List[str] = []
+    current = header
+
+    for block in blocks:
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) <= max_len:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            if len(block) <= max_len:
+                current = block
+            else:
+                # Truncate oversized single block safely before splitting
+                current = block[: max_len - 3] + "..."
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def format_telegram_html(changes: List[DetectedChange]) -> str:
+    """Format High/Alert changes as rich Telegram HTML (single-string view)."""
+    return "\n\n".join(chunk_telegram_messages(changes, max_len=10_000))
+
+
+def _post_telegram(text: str, parse_mode: Optional[str]) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
-    if not token or not chat_id:
-        return False
-
     payload = {
         "chat_id": chat_id,
-        "text": message,
+        "text": text,
         "disable_web_page_preview": True,
     }
     if parse_mode:
         payload["parse_mode"] = parse_mode
 
+    resp = requests.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        json=payload,
+        timeout=15,
+    )
+    resp.raise_for_status()
+
+
+def send_telegram_alert(message: str, parse_mode: Optional[str] = None) -> bool:
+    """Send a plain or HTML message via Telegram Bot API, chunking if > 3500 chars."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        return False
+
     try:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json=payload,
-            timeout=15,
-        )
-        resp.raise_for_status()
+        if len(message) <= TELEGRAM_CHUNK_LIMIT:
+            _post_telegram(message, parse_mode)
+            return True
+
+        lines = message.splitlines()
+        current = ""
+        for line in lines:
+            candidate = f"{current}\n{line}" if current else line
+            if len(candidate) <= TELEGRAM_CHUNK_LIMIT:
+                current = candidate
+            else:
+                if current:
+                    _post_telegram(current, parse_mode)
+                current = line[:TELEGRAM_CHUNK_LIMIT]
+        if current:
+            _post_telegram(current, parse_mode)
         return True
     except Exception as exc:
         logger.error("Telegram alert failed: %s", exc)
@@ -128,7 +181,10 @@ def send_alerts(
         return False, ""
 
     plain_message = format_alert_message(qualifying)
-    telegram_html = format_telegram_html(qualifying)
-    tg_ok = send_telegram_alert(telegram_html, parse_mode="HTML")
+    tg_chunks = chunk_telegram_messages(qualifying)
+    tg_ok = False
+    if os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID"):
+        tg_ok = all(send_telegram_alert(chunk, parse_mode="HTML") for chunk in tg_chunks)
+
     slack_ok = send_slack_alert(plain_message)
     return (tg_ok or slack_ok), plain_message

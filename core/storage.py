@@ -328,6 +328,44 @@ class Storage:
                 [now, *ids],
             )
 
+    def has_recent_change(
+        self,
+        company: str,
+        signal_type: str,
+        item_name: str,
+        change_type: str,
+        days: int = 7,
+    ) -> bool:
+        """Return True if a non-simulated matching change occurred within `days` days."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM changes
+                WHERE company = ? AND signal_type = ? AND item_name = ?
+                  AND change_type = ? AND is_simulated = 0 AND detected_at >= ?
+                LIMIT 1
+                """,
+                (company, signal_type, item_name, change_type, cutoff),
+            ).fetchone()
+        return row is not None
+
+    def get_last_scrape_status(
+        self, company: str, signal_type: str, url: str
+    ) -> Optional[str]:
+        """Return the most recent logged status ('success' or 'failure') for a collector target."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT status FROM scrape_log
+                WHERE company = ? AND signal_type = ? AND url = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (company, signal_type, url),
+            ).fetchone()
+        return row["status"] if row else None
+
     def log_scrape(self, entry: ScrapeLogEntry) -> None:
         """Record a collector execution in `scrape_log`."""
         with self._connect() as conn:
