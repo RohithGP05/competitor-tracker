@@ -13,7 +13,7 @@ from core.storage import Storage
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 
 CHANGE_SYSTEM_PROMPT = (
     "You are a competitive intelligence analyst. "
@@ -169,8 +169,12 @@ def enrich_changes_with_insights(
             parsed = json.loads(_strip_json_fences(raw_text))
             change.summary = str(parsed.get("summary") or "").strip()
             change.why_it_matters = str(parsed.get("why_it_matters") or "").strip()
-            if parsed.get("severity") in {"High", "Medium", "Low", "Alert"}:
-                change.severity = parsed["severity"]
+            llm_sev = str(parsed.get("severity") or "").strip().title()
+            if (
+                change.change_type not in {"price_change", "new_plan", "removed_plan", "scrape_failure"}
+                and llm_sev in {"High", "Medium", "Low"}
+            ):
+                change.severity = llm_sev
         except Exception:
             fb = _fallback_insight(change)
             change.summary = fb["summary"]
