@@ -33,6 +33,22 @@ flowchart LR
 
 ---
 
+## Live Screenshots
+
+### 1. Executive Dashboard (`dashboard.py`)
+![Executive Dashboard](doc/dashboard.png)
+
+### 2. 4-Tab Styled Google Sheet (`Current Pricing`, `Change Log`, `News`, `App Releases`)
+![Google Sheet Current Pricing](doc/sheets.png)
+
+### 3. Rich Telegram Alert (`--demo` simulated price hike)
+![Telegram Alert Channel](doc/telegram_alert.png)
+
+### 4. Automated GitHub Actions Run
+![GitHub Actions Workflow](doc/actions.png)
+
+---
+
 ## Phase 1 Recon Findings
 
 Before writing collectors, each target was inspected for static HTML rendering, hidden JSON payloads, RSS feeds, and `robots.txt` policies:
