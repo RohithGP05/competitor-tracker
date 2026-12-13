@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from typing import List
 
 import gspread
@@ -71,16 +72,26 @@ def _get_or_create_worksheet(
     return ws
 
 
+def _normalize_spreadsheet_id(raw_value: str) -> str:
+    """Extract spreadsheet key whether user provides a raw ID or full Sheets URL."""
+    cleaned = raw_value.strip()
+    match = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", cleaned)
+    if match:
+        return match.group(1)
+    return cleaned
+
+
 def sync_to_sheets(
     storage: Storage,
     changes: List[DetectedChange],
     records: List[CompetitorRecord],
 ) -> bool:
     """Sync Current Pricing, Change Log, News, and App Releases to Google Sheets."""
-    spreadsheet_id = os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID")
-    if not spreadsheet_id:
+    raw_spreadsheet_id = os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID")
+    if not raw_spreadsheet_id:
         return False
 
+    spreadsheet_id = _normalize_spreadsheet_id(raw_spreadsheet_id)
     client = _get_gspread_client()
     spreadsheet = client.open_by_key(spreadsheet_id)
 

@@ -171,3 +171,15 @@ def test_diff_rules_and_zero_plan_sanity_guard(tmp_path: Path) -> None:
     assert all(c.summary and c.why_it_matters for c in enriched)
     alert_text = format_alert_message([c for c in enriched if c.severity == "High"])
     assert "Spotify" in alert_text and "119 INR -> 139 INR" in alert_text
+
+
+def test_normalize_spreadsheet_id() -> None:
+    from outputs.sheets import _normalize_spreadsheet_id
+
+    assert _normalize_spreadsheet_id("1AbC_dEf123") == "1AbC_dEf123"
+    assert (
+        _normalize_spreadsheet_id(
+            "https://docs.google.com/spreadsheets/d/1AbC_dEf123/edit?usp=sharing"
+        )
+        == "1AbC_dEf123"
+    )
