@@ -1,6 +1,6 @@
 # Competitor Tracker
 
-Automated competitor intelligence pipeline monitoring **Netflix (India)** and **Spotify (India)** across pricing tiers, newsrooms, and mobile app releases.
+Automated competitor intelligence pipeline monitoring **Netflix (India)**, **Spotify (India)**, and **YouTube Premium (India)** across pricing tiers, newsrooms, and mobile app releases & ratings.
 
 ## Problem & Why It Matters
 
@@ -45,6 +45,9 @@ Before writing collectors, each target was inspected for static HTML rendering, 
 | **Spotify** | India Pricing | `https://www.spotify.com/in-en/premium/` | Yes (SSR) | `<script id="__NEXT_DATA__">` contains structured `plans` array (`Standard ₹139`, `Platinum ₹299`, `Student ₹69`) | Allows `/in-en/premium/` |
 | **Spotify** | Newsroom | `https://newsroom.spotify.com/feed/` | XML RSS | WordPress RSS feed | `Disallow:` (open) |
 | **Spotify** | App Stores | Play `com.spotify.music`, iOS `324684580` | API/Scraper | iTunes Lookup (`country=in`) + `google-play-scraper` | Play Store reports `Varies with device` + `lastUpdatedOn` |
+| **YouTube** | India Pricing | `https://www.youtube.com/premium` | Yes (SSR) | `ytInitialData` `offerCards` (`Individual ₹149`, `Two-person ₹219`, `Family ₹299`, `Student ₹89`) | Allows `/premium` |
+| **YouTube** | Blog / News | `https://blog.youtube/rss/` | XML RSS | Official YouTube Blog RSS feed (20 entries) | Open RSS feed |
+| **YouTube** | App Stores | Play `com.google.android.youtube`, iOS `544007664` | API/Scraper | iTunes Lookup (`country=in`) + `google-play-scraper` + rating tracking | Tracks version + store rating |
 
 ---
 
@@ -60,8 +63,8 @@ Before writing collectors, each target was inspected for static HTML rendering, 
 3. **Storage & Diff Engine (`core/storage.py`, `core/diff.py`)**:
    - Persists `snapshots`, `changes`, and `scrape_log` in SQLite (`data/competitor_tracker.db`).
    - Severity rules:
-     - `price_change` / `new_plan` / `removed_plan` -> **High**
-     - `new_news_item` -> **Medium**
+     - `price_change` (with automatic `₹` and `%` delta) / `new_plan` / `removed_plan` -> **High**
+     - `new_news_item` / `rating_shift` (`>= 0.2` stars) -> **Medium**
      - `new_app_version` -> **Low** (**Medium** if release notes mention a feature keyword)
      - `scrape_failure` -> **Alert** (with a **zero-plan sanity guard**: if a pricing scrape returns 0 plans, it triggers a system `Alert` instead of marking all plans removed).
 4. **LLM Insight Layer (`core/summarizer.py`)**:

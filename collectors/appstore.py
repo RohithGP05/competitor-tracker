@@ -58,7 +58,8 @@ def collect_appstore(
                         "store": "Google Play",
                         "release_date": last_updated,
                         "release_notes": notes,
-                        "score": data.get("score"),
+                        "rating": round(float(data["score"]), 2) if data.get("score") is not None else None,
+                        "rating_count": data.get("ratings"),
                     },
                 )
             )
@@ -132,6 +133,12 @@ def collect_appstore(
                             "store": "Apple App Store",
                             "release_date": release_date,
                             "release_notes": notes,
+                            "rating": (
+                                round(float(app_info["averageUserRating"]), 2)
+                                if app_info.get("averageUserRating") is not None
+                                else None
+                            ),
+                            "rating_count": app_info.get("userRatingCount"),
                         },
                     )
                 )

@@ -169,8 +169,85 @@ def test_diff_rules_and_zero_plan_sanity_guard(tmp_path: Path) -> None:
 
     enriched = enrich_changes_with_insights(changes)
     assert all(c.summary and c.why_it_matters for c in enriched)
+    price_change = by_type[("Spotify", "price_change", "Premium Standard")]
+    assert price_change.context.get("delta_display") == "+20 INR (+16.8%)"
     alert_text = format_alert_message([c for c in enriched if c.severity == "High"])
-    assert "Spotify" in alert_text and "119 INR -> 139 INR" in alert_text
+    assert "Spotify" in alert_text and "119 INR -> 139 INR (+20 INR (+16.8%))" in alert_text
+
+
+def test_youtube_parser_and_rating_shift(tmp_path: Path) -> None:
+    from outputs.alerts import format_telegram_html
+
+    yt_payload = {
+        "contents": {
+            "section": {
+                "lpOfferCardSectionViewModel": {
+                    "offerCards": [
+                        {
+                            "lpOfferCardViewModel": {
+                                "title": {"content": "Individual"},
+                                "offerOptions": [
+                                    {"lpOfferCardOptionViewModel": {"title": {"content": "Starts at ₹149.00/month"}}}
+                                ],
+                            }
+                        },
+                        {
+                            "lpOfferCardViewModel": {
+                                "title": {"content": "Family"},
+                                "offerOptions": [
+                                    {"lpOfferCardOptionViewModel": {"title": {"content": "₹299.00/month"}}}
+                                ],
+                            }
+                        },
+                    ]
+                }
+            }
+        }
+    }
+    yt_html = f"<script>var ytInitialData = {json.dumps(yt_payload)};</script>"
+    yt_cfg = {
+        "name": "YouTube",
+        "pricing": {
+            "url": "https://www.youtube.com/premium",
+            "parser": "youtube_premium",
+            "currency": "INR",
+            "billing_period": "month",
+        },
+    }
+    yt_records = parse_pricing_html(yt_html, yt_cfg)
+    assert [(r.item_name, r.value) for r in yt_records] == [
+        ("Individual", "149"),
+        ("Family", "299"),
+    ]
+
+    storage = Storage(str(tmp_path / "ratings.db"))
+    storage.upsert_snapshot(
+        CompetitorRecord(
+            "YouTube",
+            "app_release",
+            "iOS (App Store)",
+            "21.49.5",
+            None,
+            "https://apps.apple.com/in/app/id544007664",
+            metadata={"store": "Apple App Store", "rating": 4.6},
+        )
+    )
+    new_rec = CompetitorRecord(
+        "YouTube",
+        "app_release",
+        "iOS (App Store)",
+        "21.49.5",
+        None,
+        "https://apps.apple.com/in/app/id544007664",
+        metadata={"store": "Apple App Store", "rating": 4.2, "rating_count": 1000},
+    )
+    rating_changes = detect_changes([new_rec], [], storage)
+    assert len(rating_changes) == 1
+    assert rating_changes[0].change_type == "rating_shift"
+    assert rating_changes[0].severity == "Medium"
+
+    html_msg = format_telegram_html(rating_changes)
+    assert "<b>" in html_msg and "View Source" in html_msg
 
 
 def test_normalize_spreadsheet_id() -> None:

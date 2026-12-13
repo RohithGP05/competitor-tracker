@@ -32,6 +32,30 @@ def _app_release_severity(release_notes: str) -> str:
     return "Low"
 
 
+def _compute_price_delta(
+    old_value: str, new_value: str, currency: str | None
+) -> Dict[str, str]:
+    """Return numeric and percentage change metadata for a price change."""
+    try:
+        old_num = float(str(old_value).replace(",", ""))
+        new_num = float(str(new_value).replace(",", ""))
+    except (TypeError, ValueError):
+        return {}
+    diff = new_num - old_num
+    sign = "+" if diff > 0 else ""
+    curr = f" {currency}" if currency else ""
+    amt_str = f"{sign}{diff:g}{curr}"
+    if old_num > 0:
+        pct = (diff / old_num) * 100.0
+        pct_str = f"{sign}{pct:.1f}%"
+        return {
+            "delta_amount": f"{sign}{diff:g}",
+            "delta_pct": pct_str,
+            "delta_display": f"{amt_str} ({pct_str})",
+        }
+    return {"delta_amount": f"{sign}{diff:g}", "delta_display": amt_str}
+
+
 def detect_changes(
     records: List[CompetitorRecord],
     logs: List[ScrapeLogEntry],
@@ -101,6 +125,9 @@ def detect_changes(
                     )
                 )
             elif prev.value != rec.value:
+                delta_meta = _compute_price_delta(
+                    prev.value, rec.value, rec.currency or prev.currency
+                )
                 changes.append(
                     DetectedChange(
                         company=company,
@@ -112,7 +139,7 @@ def detect_changes(
                         currency=rec.currency or prev.currency,
                         url=rec.url,
                         severity="High",
-                        context=rec.metadata,
+                        context={**rec.metadata, **delta_meta},
                     )
                 )
 
@@ -156,7 +183,7 @@ def detect_changes(
                     )
                 )
 
-    # 4. App release diff (version differs)
+    # 4. App release & rating shift diff
     for (company, signal_type), recs in grouped.items():
         if signal_type != "app_release":
             continue
@@ -179,5 +206,31 @@ def detect_changes(
                         context=rec.metadata,
                     )
                 )
+
+            if prev is not None:
+                old_rating = prev.metadata.get("rating")
+                new_rating = rec.metadata.get("rating")
+                if (
+                    isinstance(old_rating, (int, float))
+                    and isinstance(new_rating, (int, float))
+                    and abs(new_rating - old_rating) >= 0.2
+                ):
+                    changes.append(
+                        DetectedChange(
+                            company=company,
+                            signal_type="app_release",
+                            item_name=f"{rec.item_name} Rating",
+                            change_type="rating_shift",
+                            old_value=f"{old_rating:.2f}",
+                            new_value=f"{new_rating:.2f}",
+                            currency=None,
+                            url=rec.url,
+                            severity="Medium",
+                            context={
+                                "store": rec.metadata.get("store"),
+                                "rating_count": rec.metadata.get("rating_count"),
+                            },
+                        )
+                    )
 
     return changes

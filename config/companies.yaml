@@ -54,3 +54,27 @@ companies:
       play_store_id: "com.spotify.music"
       app_store_id: "324684580"
       country: "in"
+
+  - name: "YouTube"
+    slug: "youtube"
+    recon:
+      pricing_method: "yt_initial_data_in_static_html"
+      pricing_in_static_html: true
+      js_required: false
+      hidden_json_api: "Embedded ytInitialData lpOfferCardSectionViewModel.offerCards"
+      rss_discovered_via: "https://blog.youtube/rss/"
+      robots_txt_notes: "www.youtube.com/premium allowed; blog.youtube/rss/ returns 20 entries"
+    pricing:
+      url: "https://www.youtube.com/premium"
+      parser: "youtube_premium"
+      currency: "INR"
+      billing_period: "month"
+      use_playwright: false
+      playwright_fallback: true
+    rss:
+      feeds:
+        - "https://blog.youtube/rss/"
+    appstore:
+      play_store_id: "com.google.android.youtube"
+      app_store_id: "544007664"
+      country: "in"

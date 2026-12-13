@@ -1,4 +1,4 @@
-"""Google Sheets sync across Current Pricing, Change Log, News, and App Releases tabs."""
+"""Google Sheets sync & styling across Current Pricing, Change Log, News, and App Releases tabs."""
 
 import json
 import os
@@ -46,6 +46,14 @@ TAB_HEADERS = {
     ],
 }
 
+HEADER_STYLE = {
+    "backgroundColor": {"red": 0.12, "green": 0.16, "blue": 0.23},
+    "textFormat": {
+        "foregroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+        "bold": True,
+    },
+}
+
 
 def _get_gspread_client() -> gspread.Client:
     raw_json = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
@@ -56,6 +64,17 @@ def _get_gspread_client() -> gspread.Client:
     return gspread.service_account(filename=sa_file)
 
 
+def _style_worksheet_header(ws: gspread.Worksheet, col_count: int) -> None:
+    """Freeze row 1 and apply dark slate executive header formatting."""
+    try:
+        end_col = chr(ord("A") + col_count - 1)
+        ws.freeze(rows=1)
+        ws.format(f"A1:{end_col}1", HEADER_STYLE)
+    except Exception:
+        # Formatting failures should never block data synchronization
+        pass
+
+
 def _get_or_create_worksheet(
     spreadsheet: gspread.Spreadsheet, title: str, headers: List[str]
 ) -> gspread.Worksheet:
@@ -64,11 +83,13 @@ def _get_or_create_worksheet(
     except gspread.WorksheetNotFound:
         ws = spreadsheet.add_worksheet(title=title, rows=1000, cols=len(headers))
         ws.append_row(headers, value_input_option="USER_ENTERED")
+        _style_worksheet_header(ws, len(headers))
         return ws
 
     existing_values = ws.get_all_values()
     if not existing_values:
         ws.append_row(headers, value_input_option="USER_ENTERED")
+    _style_worksheet_header(ws, len(headers))
     return ws
 
 
@@ -114,6 +135,7 @@ def sync_to_sheets(
         )
     pricing_ws.clear()
     pricing_ws.update("A1", pricing_rows, value_input_option="USER_ENTERED")
+    _style_worksheet_header(pricing_ws, len(TAB_HEADERS["Current Pricing"]))
 
     if changes:
         changelog_ws = _get_or_create_worksheet(

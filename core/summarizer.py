@@ -37,7 +37,9 @@ def _fallback_insight(change: DetectedChange) -> Dict[str, str]:
     """Deterministic fallback insight when no LLM API key is configured or a call fails."""
     curr = f" {change.currency}" if change.currency else ""
     if change.change_type == "price_change":
-        summary = f"{change.company} changed {change.item_name} from {change.old_value}{curr} to {change.new_value}{curr}."
+        delta = change.context.get("delta_display")
+        delta_note = f" ({delta})" if delta else ""
+        summary = f"{change.company} changed {change.item_name} from {change.old_value}{curr} to {change.new_value}{curr}{delta_note}."
         why = "Direct pricing shift may alter competitive positioning in India."
     elif change.change_type == "new_plan":
         summary = f"{change.company} introduced {change.item_name} at {change.new_value}{curr}."
@@ -51,6 +53,9 @@ def _fallback_insight(change: DetectedChange) -> Dict[str, str]:
     elif change.change_type == "new_app_version":
         summary = f"{change.company} {change.item_name} updated from {change.old_value or 'untracked'} to {change.new_value}."
         why = "Indicates active client release cadence or feature rollout."
+    elif change.change_type == "rating_shift":
+        summary = f"{change.company} {change.item_name} moved from {change.old_value} to {change.new_value}."
+        why = "Notable store rating shift may reflect user reaction to recent updates."
     else:
         summary = f"Collector failure for {change.company} ({change.signal_type}): {change.new_value}."
         why = "Requires inspection of page markup or endpoint availability."

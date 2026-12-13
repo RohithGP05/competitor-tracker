@@ -164,6 +164,62 @@ def _parse_css_selectors(
     return records
 
 
+def _find_youtube_offer_cards(obj: Any) -> List[Dict[str, Any]]:
+    if isinstance(obj, dict):
+        sec = obj.get("lpOfferCardSectionViewModel")
+        if isinstance(sec, dict) and isinstance(sec.get("offerCards"), list):
+            return sec["offerCards"]
+        for val in obj.values():
+            found = _find_youtube_offer_cards(val)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _find_youtube_offer_cards(item)
+            if found:
+                return found
+    return []
+
+
+def _parse_youtube_premium(
+    html: str, company: str, url: str, currency: str, billing_period: str
+) -> List[CompetitorRecord]:
+    match = re.search(r"var ytInitialData = (\{.*?\});</script>", html, re.DOTALL)
+    if not match:
+        return []
+    data = json.loads(match.group(1))
+    cards = _find_youtube_offer_cards(data)
+    records: List[CompetitorRecord] = []
+
+    for card in cards:
+        vm = card.get("lpOfferCardViewModel") or {}
+        name = str((vm.get("title") or {}).get("content") or "").strip()
+        options = vm.get("offerOptions") or []
+        if not name or not options:
+            continue
+        opt_vm = options[0].get("lpOfferCardOptionViewModel") or {}
+        price_text = str((opt_vm.get("title") or {}).get("content") or "").strip()
+        price = _extract_numeric_price(price_text)
+        if not price:
+            continue
+        # Normalize ".00" decimals (e.g. "149.00" -> "149")
+        if price.endswith(".00"):
+            price = price[:-3]
+        records.append(
+            CompetitorRecord(
+                company=company,
+                signal_type="pricing",
+                item_name=name,
+                value=price,
+                currency=currency,
+                url=url,
+                raw_hash=compute_raw_hash(f"{name}|{price_text}"),
+                metadata={"billing_period": billing_period, "raw_text": price_text},
+            )
+        )
+    return records
+
+
 def parse_pricing_html(html: str, company_cfg: Dict[str, Any]) -> List[CompetitorRecord]:
     """Dispatch HTML parsing according to the company's configured parser strategy."""
     pricing_cfg = company_cfg.get("pricing") or {}
@@ -177,6 +233,8 @@ def parse_pricing_html(html: str, company_cfg: Dict[str, Any]) -> List[Competito
         return _parse_netflix_help(html, company, url, currency, billing_period)
     if parser_name == "spotify_next_data":
         return _parse_spotify_next_data(html, company, url, currency, billing_period)
+    if parser_name == "youtube_premium":
+        return _parse_youtube_premium(html, company, url, currency, billing_period)
     return _parse_css_selectors(
         html,
         company,
