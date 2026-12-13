@@ -1,16 +1,19 @@
-"""Claude API insight layer for per-change analysis and weekly competitive digests."""
+"""LLM insight layer supporting Gemini (free tier), Groq (free tier), Anthropic, and deterministic fallback."""
 
 import json
 import os
 import re
 from typing import Any, Dict, List
 
+import requests
 from anthropic import Anthropic
 
 from core.schema import DetectedChange
 from core.storage import Storage
 
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 CHANGE_SYSTEM_PROMPT = (
     "You are a competitive intelligence analyst. "
@@ -31,7 +34,7 @@ def _strip_json_fences(text: str) -> str:
 
 
 def _fallback_insight(change: DetectedChange) -> Dict[str, str]:
-    """Deterministic fallback insight when ANTHROPIC_API_KEY is absent or fails."""
+    """Deterministic fallback insight when no LLM API key is configured or a call fails."""
     curr = f" {change.currency}" if change.currency else ""
     if change.change_type == "price_change":
         summary = f"{change.company} changed {change.item_name} from {change.old_value}{curr} to {change.new_value}{curr}."
@@ -58,19 +61,89 @@ def _fallback_insight(change: DetectedChange) -> Dict[str, str]:
     }
 
 
+def _call_gemini(system_prompt: str, user_prompt: str, max_tokens: int = 250) -> str:
+    api_key = os.getenv("GEMINI_API_KEY")
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    resp = requests.post(
+        url,
+        params={"key": api_key},
+        json={
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"parts": [{"text": user_prompt}]}],
+            "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.2},
+        },
+        timeout=25,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    parts = data["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts).strip()
+
+
+def _call_groq(system_prompt: str, user_prompt: str, max_tokens: int = 250) -> str:
+    api_key = os.getenv("GROQ_API_KEY")
+    model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+    resp = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        },
+        timeout=25,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"].strip()
+
+
+def _call_anthropic(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 250,
+    model: str = DEFAULT_ANTHROPIC_MODEL,
+) -> str:
+    client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    response = client.messages.create(
+        model=model,
+        max_tokens=max_tokens,
+        system=system_prompt,
+        messages=[{"role": "user", "content": user_prompt}],
+    )
+    return response.content[0].text.strip() if response.content else ""
+
+
+def _call_configured_llm(
+    system_prompt: str, user_prompt: str, max_tokens: int = 250
+) -> str:
+    """Route to Gemini (free), Groq (free), or Anthropic based on configured env keys."""
+    if os.getenv("GEMINI_API_KEY"):
+        return _call_gemini(system_prompt, user_prompt, max_tokens=max_tokens)
+    if os.getenv("GROQ_API_KEY"):
+        return _call_groq(system_prompt, user_prompt, max_tokens=max_tokens)
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return _call_anthropic(system_prompt, user_prompt, max_tokens=max_tokens)
+    raise RuntimeError("No LLM API key configured.")
+
+
 def enrich_changes_with_insights(
     changes: List[DetectedChange],
-    model: str = DEFAULT_MODEL,
 ) -> List[DetectedChange]:
     """Attach structured summary, why_it_matters, and severity to each change."""
     if not changes:
         return changes
 
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    client = Anthropic(api_key=api_key) if api_key else None
+    has_llm = any(
+        os.getenv(k) for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY")
+    )
 
     for change in changes:
-        if change.change_type == "scrape_failure" or client is None:
+        if change.change_type == "scrape_failure" or not has_llm:
             fb = _fallback_insight(change)
             change.summary = fb["summary"]
             change.why_it_matters = fb["why_it_matters"]
@@ -90,13 +163,9 @@ def enrich_changes_with_insights(
             },
         }
         try:
-            response = client.messages.create(
-                model=model,
-                max_tokens=250,
-                system=CHANGE_SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": json.dumps(payload)}],
+            raw_text = _call_configured_llm(
+                CHANGE_SYSTEM_PROMPT, json.dumps(payload), max_tokens=250
             )
-            raw_text = response.content[0].text if response.content else "{}"
             parsed = json.loads(_strip_json_fences(raw_text))
             change.summary = str(parsed.get("summary") or "").strip()
             change.why_it_matters = str(parsed.get("why_it_matters") or "").strip()
@@ -110,18 +179,16 @@ def enrich_changes_with_insights(
     return changes
 
 
-def generate_weekly_digest(
-    storage: Storage,
-    days: int = 7,
-    model: str = DEFAULT_MODEL,
-) -> str:
+def generate_weekly_digest(storage: Storage, days: int = 7) -> str:
     """Summarize the past week's tracked changes into a concise competitive digest."""
     recent = storage.get_recent_changes(days=days)
     if not recent:
         return f"No competitor changes recorded in the last {days} days."
 
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
+    has_llm = any(
+        os.getenv(k) for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY")
+    )
+    if not has_llm:
         lines = [f"Weekly Competitor Digest (last {days} days, {len(recent)} changes):"]
         for item in recent[:15]:
             lines.append(
@@ -130,15 +197,12 @@ def generate_weekly_digest(
             )
         return "\n".join(lines)
 
-    client = Anthropic(api_key=api_key)
-    prompt = (
+    system_prompt = (
+        "You are a competitive intelligence analyst. "
+        "Never invent numbers; use only the provided JSON."
+    )
+    user_prompt = (
         "Summarize these competitor changes from the past week into a crisp 3-5 bullet "
-        "executive competitive digest. Never invent numbers; use only the provided JSON.\n\n"
-        f"{json.dumps(recent, default=str)}"
+        f"executive competitive digest:\n\n{json.dumps(recent, default=str)}"
     )
-    response = client.messages.create(
-        model=model,
-        max_tokens=450,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return response.content[0].text.strip() if response.content else ""
+    return _call_configured_llm(system_prompt, user_prompt, max_tokens=450)

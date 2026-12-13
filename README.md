@@ -65,7 +65,7 @@ Before writing collectors, each target was inspected for static HTML rendering, 
      - `new_app_version` -> **Low** (**Medium** if release notes mention a feature keyword)
      - `scrape_failure` -> **Alert** (with a **zero-plan sanity guard**: if a pricing scrape returns 0 plans, it triggers a system `Alert` instead of marking all plans removed).
 4. **LLM Insight Layer (`core/summarizer.py`)**:
-   - Sends only structured change JSON to Claude and expects JSON `{summary, why_it_matters, severity}` (max 2 sentences, no invented numbers). Includes deterministic fallback if `ANTHROPIC_API_KEY` is unset.
+   - Sends only structured change JSON to your configured LLM (**Gemini free tier** via `GEMINI_API_KEY`, **Groq free tier** via `GROQ_API_KEY`, or **Claude** via `ANTHROPIC_API_KEY`) and expects JSON `{summary, why_it_matters, severity}` (max 2 sentences, no invented numbers). Includes deterministic fallback if no LLM key is set.
    - `python main.py --weekly-digest` summarizes the last 7 days of changes.
 5. **Outputs (`outputs/`, `dashboard.py`)**:
    - **Google Sheets (`outputs/sheets.py`)**: Syncs `Current Pricing`, `Change Log`, `News`, and `App Releases` tabs (ready for Looker Studio).
@@ -84,7 +84,7 @@ Before writing collectors, each target was inspected for static HTML rendering, 
    playwright install chromium
    ```
 2. **Configure environment variables**: Fill in `.env` (see `.env.example`) locally and add the same values to GitHub Repository Secrets for [`.github/workflows/daily.yml`](.github/workflows/daily.yml):
-   - `ANTHROPIC_API_KEY`
+   - `GEMINI_API_KEY` (free tier) or `GROQ_API_KEY` (free tier) or `ANTHROPIC_API_KEY`
    - `GOOGLE_SERVICE_ACCOUNT_FILE` / `GOOGLE_SERVICE_ACCOUNT_JSON`
    - `GOOGLE_SHEETS_SPREADSHEET_ID`
    - `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` (and/or `SLACK_WEBHOOK_URL`)
