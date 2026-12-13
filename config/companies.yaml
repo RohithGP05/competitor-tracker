@@ -1,0 +1,21 @@
+# Competitor configuration: URLs, feeds, app IDs, and CSS selectors per company.
+# Uncomment and customize the template below for each competitor you want to track.
+
+companies: []
+  # - name: "Example Competitor"
+  #   slug: "example-competitor"
+  #   pricing:
+  #     url: "https://example.com/pricing"
+  #     use_playwright: false
+  #     selectors:
+  #       tier_cards: ".pricing-card"
+  #       tier_name: "h3"
+  #       price: ".price-amount"
+  #   rss:
+  #     feeds:
+  #       - "https://example.com/blog/rss.xml"
+  #   appstore:
+  #     play_store_id: "com.example.app"
+  #     app_store_id: "123456789"
+  #     country: "us"
+

@@ -1,0 +1,11 @@
+requests
+beautifulsoup4
+feedparser
+playwright
+google-play-scraper
+gspread
+pyyaml
+anthropic
+python-dotenv
+pytest
+
