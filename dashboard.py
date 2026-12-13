@@ -37,7 +37,8 @@ def load_table(query: str) -> pd.DataFrame:
 
 
 snapshots_df = load_table("SELECT * FROM snapshots ORDER BY company, signal_type, item_name")
-changes_df = load_table("SELECT * FROM changes ORDER BY detected_at DESC")
+observations_df = load_table("SELECT * FROM observations WHERE signal_type = 'pricing' ORDER BY observed_at ASC")
+changes_df = load_table("SELECT * FROM changes WHERE is_simulated = 0 ORDER BY detected_at DESC")
 logs_df = load_table("SELECT * FROM scrape_log ORDER BY logged_at DESC LIMIT 100")
 
 # Sidebar filters
@@ -131,6 +132,26 @@ with tab_pricing:
             column_config={"Source URL": st.column_config.LinkColumn("Source URL")},
         )
 
+        if not observations_df.empty:
+            st.subheader("Price History Trend")
+            obs_view = observations_df.copy()
+            if selected_companies:
+                obs_view = obs_view[obs_view["company"].isin(selected_companies)]
+            obs_view["price_num"] = pd.to_numeric(obs_view["value"], errors="coerce")
+            obs_view["plan_label"] = obs_view["company"] + " — " + obs_view["item_name"]
+            hist_chart = (
+                alt.Chart(obs_view.dropna(subset=["price_num"]))
+                .mark_line(point=True)
+                .encode(
+                    x=alt.X("observed_at:T", title="Observed At"),
+                    y=alt.Y("price_num:Q", title="Price (INR)"),
+                    color=alt.Color("plan_label:N", title="Company / Plan"),
+                    tooltip=["company", "item_name", "price_num", "observed_at"],
+                )
+                .properties(height=260)
+            )
+            st.altair_chart(hist_chart, use_container_width=True)
+
 with tab_changes:
     col_left, col_right = st.columns([3, 1])
     with col_left:
@@ -165,6 +186,7 @@ with tab_changes:
                     "new_value",
                     "summary",
                     "why_it_matters",
+                    "insight_source",
                     "url",
                 ]
             ],

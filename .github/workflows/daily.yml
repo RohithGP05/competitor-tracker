@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: "30 3 * * *" # 09:00 IST daily
   workflow_dispatch:
+    inputs:
+      weekly_digest:
+        description: "Send 7-day competitive digest"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: competitor-tracker-daily
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -43,8 +53,7 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: python main.py
 
-      - name: Run weekly digest on Mondays
-        if: ${{ github.event.schedule == '30 3 * * *' || github.event_name == 'workflow_dispatch' }}
+      - name: Run weekly digest (Mondays or manual trigger)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -53,7 +62,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
-          if [ "$(date -u +%u)" = "1" ]; then
+          if [ "$(date -u +%u)" = "1" ] || [ "${{ inputs.weekly_digest }}" = "true" ]; then
             python main.py --weekly-digest
           fi
 

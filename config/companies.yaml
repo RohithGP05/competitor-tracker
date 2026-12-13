@@ -65,7 +65,7 @@ companies:
       rss_discovered_via: "https://blog.youtube/rss/"
       robots_txt_notes: "www.youtube.com/premium allowed; blog.youtube/rss/ returns 20 entries"
     pricing:
-      url: "https://www.youtube.com/premium"
+      url: "https://www.youtube.com/premium?gl=IN&hl=en"
       parser: "youtube_premium"
       currency: "INR"
       billing_period: "month"

@@ -70,7 +70,7 @@ class DetectedChange:
     company: str
     signal_type: str
     item_name: str
-    change_type: str  # price_change, new_plan, removed_plan, new_news_item, new_app_version, scrape_failure
+    change_type: str  # price_change, promo_change, new_plan, removed_plan, new_news_item, new_app_version, rating_shift, scrape_failure
     old_value: Optional[str]
     new_value: Optional[str]
     currency: Optional[str]
@@ -80,3 +80,7 @@ class DetectedChange:
     detected_at: str = field(default_factory=utc_now_iso)
     summary: Optional[str] = None
     why_it_matters: Optional[str] = None
+    insight_source: Optional[str] = None
+    alerted_at: Optional[str] = None
+    is_simulated: bool = False
+    db_id: Optional[int] = None

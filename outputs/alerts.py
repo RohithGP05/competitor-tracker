@@ -1,12 +1,15 @@
-"""Telegram (HTML) and Slack alerting for High-severity changes and system alerts."""
+"""Resilient Telegram (HTML) and Slack alerting for High-severity and Alert items."""
 
 import html
+import logging
 import os
-from typing import List
+from typing import List, Optional, Tuple
 
 import requests
 
 from core.schema import DetectedChange
+
+logger = logging.getLogger(__name__)
 
 ALERT_SEVERITIES = {"High", "Alert"}
 
@@ -60,7 +63,9 @@ def format_telegram_html(changes: List[DetectedChange]) -> str:
         )
 
         lines.append("")
-        lines.append(f"<b>[{badge}] {company} — {item_name}</b> (<code>{change_type}</code>)")
+        lines.append(
+            f"<b>[{badge}] {company} — {item_name}</b> (<code>{change_type}</code>)"
+        )
         lines.append(f"<b>Change:</b> {transition}")
         if insight:
             lines.append(f"<b>Insight:</b> {insight}")
@@ -70,8 +75,8 @@ def format_telegram_html(changes: List[DetectedChange]) -> str:
     return "\n".join(lines)
 
 
-def send_telegram_alert(message: str, parse_mode: str | None = None) -> bool:
-    """Send a message via Telegram Bot API if configured."""
+def send_telegram_alert(message: str, parse_mode: Optional[str] = None) -> bool:
+    """Send a message via Telegram Bot API with try/except safety."""
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
@@ -85,37 +90,45 @@ def send_telegram_alert(message: str, parse_mode: str | None = None) -> bool:
     if parse_mode:
         payload["parse_mode"] = parse_mode
 
-    resp = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json=payload,
-        timeout=15,
-    )
-    resp.raise_for_status()
-    return True
+    try:
+        resp = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json=payload,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        return True
+    except Exception as exc:
+        logger.error("Telegram alert failed: %s", exc)
+        return False
 
 
 def send_slack_alert(message: str) -> bool:
-    """Send a message via Slack incoming webhook if configured."""
+    """Send a message via Slack incoming webhook with try/except safety."""
     webhook_url = os.getenv("SLACK_WEBHOOK_URL")
     if not webhook_url:
         return False
 
-    resp = requests.post(webhook_url, json={"text": message}, timeout=15)
-    resp.raise_for_status()
-    return True
+    try:
+        resp = requests.post(webhook_url, json={"text": message}, timeout=15)
+        resp.raise_for_status()
+        return True
+    except Exception as exc:
+        logger.error("Slack alert failed: %s", exc)
+        return False
 
 
 def send_alerts(
     changes: List[DetectedChange],
     severities: set = ALERT_SEVERITIES,
-) -> str:
-    """Dispatch alerts for qualifying changes and return the formatted plain-text message."""
+) -> Tuple[bool, str]:
+    """Dispatch alerts for qualifying changes and return (delivered_ok, plain_message)."""
     qualifying = [c for c in changes if c.severity in severities]
     if not qualifying:
-        return ""
+        return False, ""
 
     plain_message = format_alert_message(qualifying)
     telegram_html = format_telegram_html(qualifying)
-    send_telegram_alert(telegram_html, parse_mode="HTML")
-    send_slack_alert(plain_message)
-    return plain_message
+    tg_ok = send_telegram_alert(telegram_html, parse_mode="HTML")
+    slack_ok = send_slack_alert(plain_message)
+    return (tg_ok or slack_ok), plain_message

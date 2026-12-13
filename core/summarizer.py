@@ -1,9 +1,10 @@
-"""LLM insight layer supporting Gemini (free tier), Groq (free tier), Anthropic, and deterministic fallback."""
+"""LLM insight layer with deterministic factual summaries, number validation, and source tracking."""
 
 import json
+import logging
 import os
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set, Tuple
 
 import requests
 from anthropic import Anthropic
@@ -11,18 +12,22 @@ from anthropic import Anthropic
 from core.schema import DetectedChange
 from core.storage import Storage
 
-DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
+logger = logging.getLogger(__name__)
+
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 
-CHANGE_SYSTEM_PROMPT = (
+WHY_SYSTEM_PROMPT = (
     "You are a competitive intelligence analyst. "
     "You will receive structured JSON describing a single competitor change. "
     "Rules:\n"
-    "1. Never invent numbers; use only values passed in the JSON input.\n"
-    "2. Keep your total insight concise (2 sentences max across summary + why_it_matters).\n"
-    "3. Return valid JSON ONLY with keys: summary, why_it_matters, severity."
+    "1. Never invent numbers; use only numbers present in the input JSON (or none at all).\n"
+    "2. Write exactly ONE concise sentence explaining why this change matters competitively.\n"
+    "3. Return valid JSON ONLY: {\"why_it_matters\": \"...\"}."
 )
+
+NUMBER_RE = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
 
 
 def _strip_json_fences(text: str) -> str:
@@ -33,40 +38,62 @@ def _strip_json_fences(text: str) -> str:
     return cleaned
 
 
-def _fallback_insight(change: DetectedChange) -> Dict[str, str]:
-    """Deterministic fallback insight when no LLM API key is configured or a call fails."""
+def _extract_numbers(text: str) -> Set[str]:
+    return {m.replace(",", "") for m in NUMBER_RE.findall(text or "")}
+
+
+def _numbers_are_grounded(output_text: str, input_json: str) -> bool:
+    """Verify every number in LLM output appears in the structured input payload."""
+    allowed = _extract_numbers(input_json)
+    found = _extract_numbers(output_text)
+    return found.issubset(allowed)
+
+
+def _deterministic_insight(change: DetectedChange) -> Tuple[str, str]:
+    """Deterministic factual summary + fallback strategic rationale."""
     curr = f" {change.currency}" if change.currency else ""
     if change.change_type == "price_change":
         delta = change.context.get("delta_display")
         delta_note = f" ({delta})" if delta else ""
-        summary = f"{change.company} changed {change.item_name} from {change.old_value}{curr} to {change.new_value}{curr}{delta_note}."
-        why = "Direct pricing shift may alter competitive positioning in India."
+        summary = (
+            f"{change.company} changed {change.item_name} from "
+            f"{change.old_value}{curr} to {change.new_value}{curr}{delta_note}."
+        )
+        why = "Direct pricing shift may alter subscriber acquisition and competitive positioning."
+    elif change.change_type == "promo_change":
+        summary = (
+            f"{change.company} updated {change.item_name} promo from "
+            f"'{change.old_value}' to '{change.new_value}'."
+        )
+        why = "Promotional intro changes directly affect trial-to-paid conversion competitiveness."
     elif change.change_type == "new_plan":
         summary = f"{change.company} introduced {change.item_name} at {change.new_value}{curr}."
         why = "New tier expands packaging and customer segmentation options."
     elif change.change_type == "removed_plan":
         summary = f"{change.company} removed {change.item_name} (previously {change.old_value}{curr})."
-        why = "Tier consolidation can push users toward higher-ARPU plans."
+        why = "Tier consolidation can steer subscribers toward higher-ARPU plans."
     elif change.change_type == "new_news_item":
         summary = f"{change.company} published: {change.item_name}."
         why = "Signals recent product, content, or strategic messaging."
     elif change.change_type == "new_app_version":
-        summary = f"{change.company} {change.item_name} updated from {change.old_value or 'untracked'} to {change.new_value}."
+        summary = (
+            f"{change.company} {change.item_name} updated from "
+            f"{change.old_value or 'untracked'} to {change.new_value}."
+        )
         why = "Indicates active client release cadence or feature rollout."
     elif change.change_type == "rating_shift":
-        summary = f"{change.company} {change.item_name} moved from {change.old_value} to {change.new_value}."
-        why = "Notable store rating shift may reflect user reaction to recent updates."
+        summary = (
+            f"{change.company} {change.item_name} moved from "
+            f"{change.old_value} to {change.new_value} (30-day rolling baseline)."
+        )
+        why = "Sustained store rating movement reflects user sentiment toward recent releases."
     else:
         summary = f"Collector failure for {change.company} ({change.signal_type}): {change.new_value}."
-        why = "Requires inspection of page markup or endpoint availability."
-    return {
-        "summary": summary,
-        "why_it_matters": why,
-        "severity": change.severity,
-    }
+        why = "Requires inspection of page markup, region lock, or endpoint availability."
+    return summary, why
 
 
-def _call_gemini(system_prompt: str, user_prompt: str, max_tokens: int = 250) -> str:
+def _call_gemini(system_prompt: str, user_prompt: str, max_tokens: int = 200) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -81,12 +108,11 @@ def _call_gemini(system_prompt: str, user_prompt: str, max_tokens: int = 250) ->
         timeout=25,
     )
     resp.raise_for_status()
-    data = resp.json()
-    parts = data["candidates"][0]["content"]["parts"]
+    parts = resp.json()["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts).strip()
 
 
-def _call_groq(system_prompt: str, user_prompt: str, max_tokens: int = 250) -> str:
+def _call_groq(system_prompt: str, user_prompt: str, max_tokens: int = 200) -> str:
     api_key = os.getenv("GROQ_API_KEY")
     model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
     resp = requests.post(
@@ -110,10 +136,10 @@ def _call_groq(system_prompt: str, user_prompt: str, max_tokens: int = 250) -> s
 def _call_anthropic(
     system_prompt: str,
     user_prompt: str,
-    max_tokens: int = 250,
-    model: str = DEFAULT_ANTHROPIC_MODEL,
+    max_tokens: int = 200,
 ) -> str:
     client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    model = os.getenv("ANTHROPIC_MODEL", DEFAULT_ANTHROPIC_MODEL)
     response = client.messages.create(
         model=model,
         max_tokens=max_tokens,
@@ -123,35 +149,46 @@ def _call_anthropic(
     return response.content[0].text.strip() if response.content else ""
 
 
-def _call_configured_llm(
-    system_prompt: str, user_prompt: str, max_tokens: int = 250
-) -> str:
-    """Route to Gemini (free), Groq (free), or Anthropic based on configured env keys."""
+def _active_provider() -> str:
     if os.getenv("GEMINI_API_KEY"):
-        return _call_gemini(system_prompt, user_prompt, max_tokens=max_tokens)
+        return "gemini"
     if os.getenv("GROQ_API_KEY"):
-        return _call_groq(system_prompt, user_prompt, max_tokens=max_tokens)
+        return "groq"
     if os.getenv("ANTHROPIC_API_KEY"):
-        return _call_anthropic(system_prompt, user_prompt, max_tokens=max_tokens)
+        return "anthropic"
+    return "fallback"
+
+
+def _call_configured_llm(
+    system_prompt: str, user_prompt: str, max_tokens: int = 200
+) -> Tuple[str, str]:
+    """Route to Gemini, Groq, or Anthropic and return (provider_name, response_text)."""
+    provider = _active_provider()
+    if provider == "gemini":
+        return provider, _call_gemini(system_prompt, user_prompt, max_tokens=max_tokens)
+    if provider == "groq":
+        return provider, _call_groq(system_prompt, user_prompt, max_tokens=max_tokens)
+    if provider == "anthropic":
+        return provider, _call_anthropic(system_prompt, user_prompt, max_tokens=max_tokens)
     raise RuntimeError("No LLM API key configured.")
 
 
 def enrich_changes_with_insights(
     changes: List[DetectedChange],
 ) -> List[DetectedChange]:
-    """Attach structured summary, why_it_matters, and severity to each change."""
+    """Attach deterministic factual summary + validated LLM why_it_matters and insight_source."""
     if not changes:
         return changes
 
-    has_llm = any(
-        os.getenv(k) for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY")
-    )
+    provider = _active_provider()
 
     for change in changes:
-        if change.change_type == "scrape_failure" or not has_llm:
-            fb = _fallback_insight(change)
-            change.summary = fb["summary"]
-            change.why_it_matters = fb["why_it_matters"]
+        factual_summary, fallback_why = _deterministic_insight(change)
+        change.summary = factual_summary
+
+        if change.change_type == "scrape_failure" or provider == "fallback":
+            change.why_it_matters = fallback_why
+            change.insight_source = "fallback"
             continue
 
         payload: Dict[str, Any] = {
@@ -163,41 +200,55 @@ def enrich_changes_with_insights(
             "context": {
                 "item_name": change.item_name,
                 "signal_type": change.signal_type,
-                "default_severity": change.severity,
+                "severity": change.severity,
                 **change.context,
             },
         }
+        payload_json = json.dumps(payload, default=str)
+
         try:
-            raw_text = _call_configured_llm(
-                CHANGE_SYSTEM_PROMPT, json.dumps(payload), max_tokens=250
+            used_provider, raw_text = _call_configured_llm(
+                WHY_SYSTEM_PROMPT, payload_json, max_tokens=200
             )
             parsed = json.loads(_strip_json_fences(raw_text))
-            change.summary = str(parsed.get("summary") or "").strip()
-            change.why_it_matters = str(parsed.get("why_it_matters") or "").strip()
-            llm_sev = str(parsed.get("severity") or "").strip().title()
-            if (
-                change.change_type not in {"price_change", "new_plan", "removed_plan", "scrape_failure"}
-                and llm_sev in {"High", "Medium", "Low"}
-            ):
-                change.severity = llm_sev
-        except Exception:
-            fb = _fallback_insight(change)
-            change.summary = fb["summary"]
-            change.why_it_matters = fb["why_it_matters"]
+            llm_why = str(parsed.get("why_it_matters") or "").strip()
+            if not llm_why:
+                raise ValueError("LLM returned empty why_it_matters")
+            if not _numbers_are_grounded(llm_why, payload_json):
+                logger.warning(
+                    "Rejected ungrounded numbers in %s insight for %s/%s: %s",
+                    used_provider,
+                    change.company,
+                    change.item_name,
+                    llm_why,
+                )
+                change.why_it_matters = fallback_why
+                change.insight_source = "fallback:rejected_hallucination"
+                continue
+
+            change.why_it_matters = llm_why
+            change.insight_source = used_provider
+        except Exception as exc:
+            logger.warning(
+                "LLM insight failed for %s/%s (%s): %s",
+                change.company,
+                change.item_name,
+                provider,
+                exc,
+            )
+            change.why_it_matters = fallback_why
+            change.insight_source = "fallback:error"
 
     return changes
 
 
 def generate_weekly_digest(storage: Storage, days: int = 7) -> str:
-    """Summarize the past week's tracked changes into a concise competitive digest."""
+    """Summarize the past week's real changes into a concise competitive digest."""
     recent = storage.get_recent_changes(days=days)
     if not recent:
         return f"No competitor changes recorded in the last {days} days."
 
-    has_llm = any(
-        os.getenv(k) for k in ("GEMINI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY")
-    )
-    if not has_llm:
+    if _active_provider() == "fallback":
         lines = [f"Weekly Competitor Digest (last {days} days, {len(recent)} changes):"]
         for item in recent[:15]:
             lines.append(
@@ -214,4 +265,9 @@ def generate_weekly_digest(storage: Storage, days: int = 7) -> str:
         "Summarize these competitor changes from the past week into a crisp 3-5 bullet "
         f"executive competitive digest:\n\n{json.dumps(recent, default=str)}"
     )
-    return _call_configured_llm(system_prompt, user_prompt, max_tokens=450)
+    try:
+        _, text = _call_configured_llm(system_prompt, user_prompt, max_tokens=450)
+        return text
+    except Exception as exc:
+        logger.warning("Weekly digest LLM call failed: %s", exc)
+        return f"Weekly Competitor Digest ({len(recent)} changes): LLM unavailable ({exc})."

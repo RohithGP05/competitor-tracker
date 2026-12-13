@@ -21,8 +21,8 @@ flowchart LR
         A["appstore.py (Play Store + iOS)"]
         P["pricing.py (BS4 + Playwright fallback)"]
     end
-    Collectors -->|"CompetitorRecord + ScrapeLog"| Diff["core/diff.py + SQLite (snapshots, changes, scrape_log)"]
-    Diff -->|"DetectedChange"| LLM["core/summarizer.py (Claude API JSON insights)"]
+    Collectors -->|"CompetitorRecord + ScrapeLog"| Diff["core/diff.py + SQLite (snapshots, observations, changes, scrape_log)"]
+    Diff -->|"DetectedChange"| LLM["core/summarizer.py (Gemini / Groq / Claude insights)"]
     LLM --> Outputs
     subgraph Outputs
         GS["outputs/sheets.py (4-tab Google Sheet)"]
@@ -96,7 +96,7 @@ Before writing collectors, each target was inspected for static HTML rendering, 
    pytest
    python main.py
    ```
-4. **Launch local Streamlit dashboard** (optional, requires `pip install streamlit pandas`):
+4. **Launch local Streamlit dashboard** (optional, requires `pip install streamlit pandas`; or deploy `dashboard.py` to Streamlit Community Cloud / share your Google Sheet as **Anyone with the link can view** for reviewers):
    ```powershell
    streamlit run dashboard.py
    ```
@@ -117,7 +117,7 @@ python main.py --demo
 
 ## How to Add a New Company
 
-No Python code changes are required. Append a new entry under `companies:` in `config/companies.yaml`:
+For **static, card-based pricing pages**, RSS feeds, and standard Play Store / App Store apps, append a new entry under `companies:` in `config/companies.yaml` using `parser: "css"` (sites using custom embedded SPA JSON such as `__NEXT_DATA__` or `ytInitialData` require adding a small parser function in `collectors/pricing.py`):
 
 ```yaml
   - name: "ExampleCo"
