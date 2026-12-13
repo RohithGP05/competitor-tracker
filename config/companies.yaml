@@ -1,21 +1,56 @@
-# Competitor configuration: URLs, feeds, app IDs, and CSS selectors per company.
-# Uncomment and customize the template below for each competitor you want to track.
+# Competitor configuration: URLs, sources, selectors, and Phase 1 recon notes.
+# Add a new competitor by appending an entry under `companies:` with no code changes needed.
 
-companies: []
-  # - name: "Example Competitor"
-  #   slug: "example-competitor"
-  #   pricing:
-  #     url: "https://example.com/pricing"
-  #     use_playwright: false
-  #     selectors:
-  #       tier_cards: ".pricing-card"
-  #       tier_name: "h3"
-  #       price: ".price-amount"
-  #   rss:
-  #     feeds:
-  #       - "https://example.com/blog/rss.xml"
-  #   appstore:
-  #     play_store_id: "com.example.app"
-  #     app_store_id: "123456789"
-  #     country: "us"
+settings:
+  user_agent: "CompetitorTrackerBot/1.0 (+https://github.com/RohithGP05/competitor-tracker)"
+  request_delay_seconds: 1.5
+  raw_snapshot_dir: "data/raw"
 
+companies:
+  - name: "Netflix"
+    slug: "netflix"
+    recon:
+      pricing_method: "static_html"
+      pricing_in_static_html: true
+      js_required: false
+      hidden_json_api: null
+      rss_discovered_via: '<link rel="alternate" type="application/rss+xml" href="/en/feed.xml">'
+      robots_txt_notes: "help.netflix.com allows /en/node/24926; about.netflix.com disallows /api/ only"
+    pricing:
+      url: "https://help.netflix.com/en/node/24926"
+      parser: "netflix_help"
+      currency: "INR"
+      billing_period: "month"
+      use_playwright: false
+      playwright_fallback: true
+    rss:
+      feeds:
+        - "https://about.netflix.com/en/feed.xml"
+    appstore:
+      play_store_id: "com.netflix.mediaclient"
+      app_store_id: "363590051"
+      country: "in"
+
+  - name: "Spotify"
+    slug: "spotify"
+    recon:
+      pricing_method: "next_data_json_in_static_html"
+      pricing_in_static_html: true
+      js_required: false
+      hidden_json_api: "Embedded Next.js SSR payload (<script id='__NEXT_DATA__'>)"
+      rss_discovered_via: '<link rel="alternate" type="application/rss+xml" href="https://newsroom.spotify.com/feed/">'
+      robots_txt_notes: "www.spotify.com allows /in-en/premium/; newsroom.spotify.com allows all"
+    pricing:
+      url: "https://www.spotify.com/in-en/premium/"
+      parser: "spotify_next_data"
+      currency: "INR"
+      billing_period: "month"
+      use_playwright: false
+      playwright_fallback: true
+    rss:
+      feeds:
+        - "https://newsroom.spotify.com/feed/"
+    appstore:
+      play_store_id: "com.spotify.music"
+      app_store_id: "324684580"
+      country: "in"

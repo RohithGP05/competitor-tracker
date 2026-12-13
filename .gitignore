@@ -13,11 +13,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# Local data & state
-*.db
+# Local raw snapshots, temporary DBs, and logs
 *.sqlite
 *.sqlite3
-data/
+data/*
+!data/competitor_tracker.db
 logs/
 
 # OS / IDE
@@ -25,4 +25,3 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
-

@@ -1,45 +1,183 @@
-"""Change detection comparing fresh snapshots against stored state."""
+"""Diff engine implementing pricing, news, app release, and health rules."""
 
-from typing import List
+from typing import Dict, List, Set
 
-from core.schema import CompetitorItem, DetectedChange
+from core.schema import CompetitorRecord, DetectedChange, ScrapeLogEntry
 from core.storage import Storage
+
+FEATURE_KEYWORDS: Set[str] = {
+    "feature",
+    "new",
+    "added",
+    "introducing",
+    "support",
+    "redesign",
+    "offline",
+    "download",
+    "spatial",
+    "lossless",
+    "4k",
+    "hdr",
+    "ai",
+    "dj",
+    "playlist",
+    "share",
+}
+
+
+def _app_release_severity(release_notes: str) -> str:
+    lowered = (release_notes or "").lower()
+    if any(keyword in lowered for keyword in FEATURE_KEYWORDS):
+        return "Medium"
+    return "Low"
 
 
 def detect_changes(
-    items: List[CompetitorItem], storage: Storage
+    records: List[CompetitorRecord],
+    logs: List[ScrapeLogEntry],
+    storage: Storage,
 ) -> List[DetectedChange]:
-    """Compare incoming items against persisted snapshots and return diffs."""
+    """Compare incoming collector records and scrape logs against SQLite state."""
     changes: List[DetectedChange] = []
 
-    for item in items:
-        existing = storage.get_snapshot(item.company, item.source_type, item.item_id)
-        if existing is None:
+    # 1. Surface any collector scrape failures as Alert-severity system health items.
+    failed_company_signals: Set[tuple] = set()
+    for entry in logs:
+        if entry.status == "failure":
+            failed_company_signals.add((entry.company, entry.signal_type))
             changes.append(
                 DetectedChange(
-                    company=item.company,
-                    source_type=item.source_type,
-                    item_id=item.item_id,
-                    change_type="added",
-                    title=item.title,
-                    previous_content=None,
-                    current_content=item.content,
-                    url=item.url,
+                    company=entry.company,
+                    signal_type=entry.signal_type,
+                    item_name=f"{entry.signal_type} collector",
+                    change_type="scrape_failure",
+                    old_value=None,
+                    new_value=entry.error_message or "Empty or failed scrape",
+                    currency=None,
+                    url=entry.url,
+                    severity="Alert",
+                    context={"error": entry.error_message, "items_count": entry.items_count},
                 )
             )
-        elif existing.content != item.content:
-            changes.append(
-                DetectedChange(
-                    company=item.company,
-                    source_type=item.source_type,
-                    item_id=item.item_id,
-                    change_type="updated",
-                    title=item.title,
-                    previous_content=existing.content,
-                    current_content=item.content,
-                    url=item.url,
+
+    # Group incoming records by (company, signal_type)
+    grouped: Dict[tuple, List[CompetitorRecord]] = {}
+    for rec in records:
+        grouped.setdefault((rec.company, rec.signal_type), []).append(rec)
+
+    # 2. Pricing diff (Price change, New plan, Removed plan with zero-plan sanity guard)
+    pricing_companies = {
+        c for (c, s) in grouped if s == "pricing"
+    } | {
+        r.company for r in storage.get_all_snapshots(signal_type="pricing")
+    }
+
+    for company in sorted(pricing_companies):
+        if (company, "pricing") in failed_company_signals:
+            # Sanity guard: never treat a failed or empty pricing scrape as removed plans.
+            continue
+
+        incoming = {rec.item_name: rec for rec in grouped.get((company, "pricing"), [])}
+        if not incoming:
+            continue
+
+        existing = storage.get_snapshots_by_company_signal(company, "pricing")
+
+        for plan_name, rec in incoming.items():
+            prev = existing.get(plan_name)
+            if prev is None:
+                changes.append(
+                    DetectedChange(
+                        company=company,
+                        signal_type="pricing",
+                        item_name=plan_name,
+                        change_type="new_plan",
+                        old_value=None,
+                        new_value=rec.value,
+                        currency=rec.currency,
+                        url=rec.url,
+                        severity="High",
+                        context=rec.metadata,
+                    )
                 )
-            )
+            elif prev.value != rec.value:
+                changes.append(
+                    DetectedChange(
+                        company=company,
+                        signal_type="pricing",
+                        item_name=plan_name,
+                        change_type="price_change",
+                        old_value=prev.value,
+                        new_value=rec.value,
+                        currency=rec.currency or prev.currency,
+                        url=rec.url,
+                        severity="High",
+                        context=rec.metadata,
+                    )
+                )
+
+        for plan_name, prev in existing.items():
+            if plan_name not in incoming:
+                changes.append(
+                    DetectedChange(
+                        company=company,
+                        signal_type="pricing",
+                        item_name=plan_name,
+                        change_type="removed_plan",
+                        old_value=prev.value,
+                        new_value=None,
+                        currency=prev.currency,
+                        url=prev.url,
+                        severity="High",
+                        context={"last_seen_at": prev.captured_at},
+                    )
+                )
+
+    # 3. News diff (unseen item_name / link)
+    for (company, signal_type), recs in grouped.items():
+        if signal_type != "news":
+            continue
+        existing = storage.get_snapshots_by_company_signal(company, "news")
+        seen_urls = {r.url for r in existing.values() if r.url}
+        for rec in recs:
+            if rec.item_name not in existing and (not rec.url or rec.url not in seen_urls):
+                changes.append(
+                    DetectedChange(
+                        company=company,
+                        signal_type="news",
+                        item_name=rec.item_name,
+                        change_type="new_news_item",
+                        old_value=None,
+                        new_value=rec.value,
+                        currency=None,
+                        url=rec.url,
+                        severity="Medium",
+                        context=rec.metadata,
+                    )
+                )
+
+    # 4. App release diff (version differs)
+    for (company, signal_type), recs in grouped.items():
+        if signal_type != "app_release":
+            continue
+        existing = storage.get_snapshots_by_company_signal(company, "app_release")
+        for rec in recs:
+            prev = existing.get(rec.item_name)
+            if prev is None or prev.value != rec.value:
+                notes = str(rec.metadata.get("release_notes", ""))
+                changes.append(
+                    DetectedChange(
+                        company=company,
+                        signal_type="app_release",
+                        item_name=rec.item_name,
+                        change_type="new_app_version",
+                        old_value=prev.value if prev else None,
+                        new_value=rec.value,
+                        currency=None,
+                        url=rec.url,
+                        severity=_app_release_severity(notes),
+                        context=rec.metadata,
+                    )
+                )
 
     return changes
-
